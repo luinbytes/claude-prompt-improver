@@ -1,5 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Layer, Mode } from '../types'
 
 const PANE = 'prompt-improver'
 const isBusy = atom({ plugin: 'prompt-improver', key: 'isBusy' } as const, false)
@@ -9,6 +11,7 @@ const isArmed = atom({ plugin: 'prompt-improver', key: 'isArmed' } as const, fal
 const isReview = atom({ plugin: 'prompt-improver', key: 'isReview' } as const, false)
 const STORE_KEY = 'isArmed'
 const improved = atom({ plugin: 'prompt-improver', key: 'improved' } as const, null)
+const layers = atom({ plugin: 'prompt-improver', key: 'layers' } as const, [] as Layer[])
 const note = atom({ plugin: 'prompt-improver', key: 'note' } as const, '')
 
 // An ordered (Bayer 4x4) dither over a drifting wave, as SVG that stretches
@@ -20,7 +23,19 @@ const note = atom({ plugin: 'prompt-improver', key: 'note' } as const, '')
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
 const PX = 2
 const H = 26
+// The drawing is this wide; the band shows as much as fits, from the left.
+const CANVAS = 4000
 const PERIOD = 360
+// The reveal: a soft-edged ramp slides across, and with the Bayer pattern
+// added it is thresholded so the new strip appears pixel by pixel.
+const RAMP = 220
+const SWEEP_MS = 1100
+const SWEEP_END = CANVAS + 400
+const SETTLE_MS = SWEEP_MS + 150
+
+// An empty strip-sized SVG that holds the band's height; the animated
+// layers sit over it, so no layer ever changes position or remounts.
+const SIZER = `<svg xmlns="http://www.w3.org/2000/svg" width="${CANVAS}" height="${H}" viewBox="0 0 ${CANVAS} ${H}" preserveAspectRatio="xMinYMid slice"></svg>`
 
 type Rgb = readonly [number, number, number]
 const hex = (h: string): Rgb => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255) as unknown as Rgb
@@ -28,8 +43,6 @@ const hex = (h: string): Rgb => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 1
 // Level 0 is transparent; 1 to 3 run from deep to bright.
 const LIVE = ['#000000', '#6b3324', '#c15f41', '#f2a383'].map(hex)
 const IDLE = ['#000000', '#3a3a37', '#4c4c48', '#64645f'].map(hex)
-
-type Mode = 'off' | 'on' | 'busy'
 
 function ditherSvg(mode: Mode): string {
   const cells = BAYER.map((v, i) => {
@@ -40,20 +53,35 @@ function ditherSvg(mode: Mode): string {
   const ch = (c: number) => pal.map(p => (p[c] ?? 0).toFixed(3)).join(' ')
   const secs = mode === 'off' ? 16 : mode === 'on' ? 8 : 2.4
   const peak = mode === 'off' ? '#b8b8b8' : '#ffffff'
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="${H}" shape-rendering="crispEdges">
-<style>.d{animation:drift ${secs}s linear infinite}@keyframes drift{from{transform:translateX(0)}to{transform:translateX(${PERIOD}px)}}</style>
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${CANVAS}" height="${H}" viewBox="0 0 ${CANVAS} ${H}" preserveAspectRatio="xMinYMid slice" overflow="hidden" shape-rendering="crispEdges">
+<style>.d{animation:drift ${secs}s linear infinite}@keyframes drift{from{transform:translateX(0)}to{transform:translateX(${PERIOD}px)}}
+.s{transform:translateX(-${RAMP + 40}px);animation:sweep ${SWEEP_MS}ms forwards}@keyframes sweep{0%{transform:translateX(-${RAMP + 40}px);animation-timing-function:cubic-bezier(.45,0,.4,1)}80%{transform:translateX(1800px);animation-timing-function:linear}100%{transform:translateX(${SWEEP_END}px)}}</style>
 <defs>
 <linearGradient id="w" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${PERIOD}" y2="0" spreadMethod="repeat">
-<stop offset="0" stop-color="#333"/><stop offset="0.35" stop-color="${peak}"/><stop offset="0.6" stop-color="#555"/><stop offset="1" stop-color="#333"/>
+<stop offset="0" stop-color="#7a7a7a"/><stop offset="0.35" stop-color="${peak}"/><stop offset="0.6" stop-color="#8c8c8c"/><stop offset="1" stop-color="#7a7a7a"/>
 </linearGradient>
-<linearGradient id="e" x1="0" y1="0" x2="1" y2="0">
-<stop offset="0" stop-color="#000"/><stop offset="0.12" stop-color="#fff"/><stop offset="0.88" stop-color="#fff"/><stop offset="1" stop-color="#000"/>
+<linearGradient id="e" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${CANVAS}" y2="0">
+<stop offset="0" stop-color="#000"/><stop offset="${(90 / CANVAS).toFixed(4)}" stop-color="#fff"/><stop offset="1" stop-color="#fff"/>
 </linearGradient>
 <linearGradient id="v" x1="0" y1="0" x2="0" y2="1">
 <stop offset="0" stop-color="#000"/><stop offset="0.3" stop-color="#fff"/><stop offset="0.7" stop-color="#fff"/><stop offset="1" stop-color="#000"/>
 </linearGradient>
 <mask id="m" x="0" y="0" width="100%" height="100%" maskUnits="userSpaceOnUse"><rect width="100%" height="100%" fill="url(#e)"/></mask>
 <mask id="n" x="0" y="0" width="100%" height="100%" maskUnits="userSpaceOnUse"><rect width="100%" height="100%" fill="url(#v)"/></mask>
+<linearGradient id="r" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${RAMP}" y2="0">
+<stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/>
+</linearGradient>
+<filter id="t" x="0" y="0" width="100%" height="100%" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feComponentTransfer>
+<feFuncR type="discrete" tableValues="0 1"/><feFuncG type="discrete" tableValues="0 1"/><feFuncB type="discrete" tableValues="0 1"/>
+</feComponentTransfer>
+</filter>
+<mask id="reveal" x="0" y="0" width="100%" height="100%" maskUnits="userSpaceOnUse">
+<g filter="url(#t)">
+<g class="s"><rect x="-${CANVAS * 2}" y="0" width="${CANVAS * 4}" height="${H}" fill="url(#r)"/></g>
+<rect width="100%" height="100%" fill="url(#b)" opacity="0.5"/>
+</g>
+</mask>
 <pattern id="b" width="${PX * 4}" height="${PX * 4}" patternUnits="userSpaceOnUse">${cells}</pattern>
 <filter id="q" x="0" y="0" width="100%" height="100%" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
 <feColorMatrix type="matrix" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  1 0 0 0 0"/>
@@ -63,15 +91,37 @@ function ditherSvg(mode: Mode): string {
 </feComponentTransfer>
 </filter>
 </defs>
-<g filter="url(#q)">
+<g mask="url(#reveal)"><g filter="url(#q)">
 <rect width="100%" height="100%" fill="#000"/>
-<g mask="url(#n)"><g mask="url(#m)"><g class="d"><rect x="-${PERIOD}" y="0" width="6000" height="${H}" fill="url(#w)"/></g></g></g>
+<g mask="url(#n)"><g mask="url(#m)"><g class="d"><rect x="-${PERIOD}" y="0" width="${CANVAS + PERIOD * 2}" height="${H}" fill="url(#w)"/></g></g></g>
 <rect width="100%" height="100%" fill="url(#b)" opacity="0.42"/>
-</g>
+</g></g>
 </svg>`
 }
 
 const SVG = { off: ditherSvg('off'), on: ditherSvg('on'), busy: ditherSvg('busy') }
+
+let seq = 0
+
+// Switches the strip to `mode` with a transition: a fresh layer for the new
+// state is mounted over the old one and sweeps in; once it has fully
+// covered the strip the old layer is dropped. Each layer keeps its own
+// frame from mount to removal, so nothing reloads in view.
+async function goTo($: EngineInterface, mode: Mode): Promise<void> {
+  const now: Layer[] = await read($, layers)
+  const top = now[now.length - 1]
+  if (top !== undefined && top.mode === mode) {
+    return
+  }
+  seq += 1
+  const n = (await $.clock.now()) * 1000 + seq
+  await update($, layers, (list: Layer[]) => [...list.slice(-1), { mode, n }])
+  await $.clock.sleep(SETTLE_MS)
+  await update($, layers, (list: Layer[]) => {
+    const i = list.findIndex(l => l.n === n)
+    return i < 0 ? list : list.slice(i)
+  })
+}
 
 const RULES = `You rewrite draft prompts that a person will send to an AI coding assistant.
 Make the draft clearer, more specific and better structured. Keep the author's intent, voice and every concrete detail (names, paths, versions). Do not invent requirements. Fix typos.
@@ -87,6 +137,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const saved = await $.store.get(STORE_KEY)
     await update($, isArmed, () => saved === true)
+    void goTo($, saved === true ? 'on' : 'off')
     return next(e)
   })
 
@@ -102,6 +153,7 @@ export const register: Register = on => {
     }
 
     await update($, isBusy, () => true)
+    void goTo($, 'busy')
     try {
       const r = await $.model.complete({
         model: 'haiku',
@@ -128,6 +180,7 @@ export const register: Register = on => {
       return { drop: 'Improved draft is in the Improved prompt pane. Copy it or send it from there.' }
     } finally {
       await update($, isBusy, () => false)
+      void goTo($, (await read($, isArmed)) ? 'on' : 'off')
     }
   })
 
@@ -179,19 +232,20 @@ export const register: Register = on => {
     const review = await read($, isReview)
     const { Box, Button, Text } = $.ui.resolve(e)
     const els = $.ui.resolve(e)
+    const stack: Layer[] = await read($, layers)
     const strip = 'Svg' in els
       ? (() => {
           const { Svg } = els
-          // All three strips stay mounted with fixed keys and sources, so
-          // each frame loads once and keeps animating; a toggle only flips
-          // which one is displayed. Swapping one Svg's source reloaded its
-          // frame and showed it repainting partway through the change.
-          const mode: Mode = busy ? 'busy' : armed ? 'on' : 'off'
+          // An invisible sizer holds the strip's height; every layer floats
+          // over it with the same props from mount to removal, so its frame
+          // never reloads in view. The newest layer is last, on top, and
+          // sweeps in over the one below (see goTo).
           return (
-            <Box key="strip" flexGrow={1} flexShrink={1} minWidth={0}>
-              {(['off', 'on', 'busy'] as const).map(m => (
-                <Box key={`strip-${m}`} flexGrow={1} display={m === mode ? 'flex' : 'none'}>
-                  <Svg source={SVG[m]} alt="Dithered gradient" height={H} isInteractive />
+            <Box key="strip" position="relative" flexGrow={1} flexShrink={1} minWidth={0}>
+              <Svg source={SIZER} alt="" height={H} />
+              {stack.map(l => (
+                <Box key={`layer-${l.n}`} position="absolute" top={0} left={0} right={0} bottom={0}>
+                  <Svg source={SVG[l.mode]} alt="Dithered gradient" height={H} isInteractive />
                 </Box>
               ))}
             </Box>
@@ -201,7 +255,7 @@ export const register: Register = on => {
 
     if (busy) {
       return (
-        <Box flexDirection="row" alignItems="center" justifyContent="flex-end" gap={1}>
+        <Box width="100%" flexDirection="row" alignItems="center" gap={1}>
           {strip}
           <Text dimColor>Improving your draft...</Text>
         </Box>
@@ -209,7 +263,7 @@ export const register: Register = on => {
     }
 
     return (
-      <Box flexDirection="row" alignItems="center" justifyContent="flex-end" gap={1}>
+      <Box width="100%" flexDirection="row" alignItems="center" gap={1}>
         {strip}
         <Button
           key="improve"
@@ -218,6 +272,7 @@ export const register: Register = on => {
             const nowOn = !(await read($, isArmed))
             await update($, isArmed, () => nowOn)
             await update($, isReview, () => false)
+            void goTo($, nowOn ? 'on' : 'off')
             await $.store.set(STORE_KEY, nowOn)
           }}
         />

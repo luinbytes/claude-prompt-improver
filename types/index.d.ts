@@ -1,3 +1,6 @@
+export type Mode = 'off' | 'on' | 'busy'
+export type Layer = { mode: Mode; n: number }
+
 declare module 'claude-code' {
   interface PluginState {
     'prompt-improver': {
@@ -6,6 +9,7 @@ declare module 'claude-code' {
       isReview: boolean
       improved: string | null
       note: string
+      layers: Layer[]
     }
   }
 }
