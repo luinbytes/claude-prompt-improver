@@ -1,0 +1,5 @@
+{
+  "name": "claude-prompt-improver",
+  "owner": { "name": "luinbytes" },
+  "plugins": [{ "name": "prompt-improver", "source": "./" }]
+}

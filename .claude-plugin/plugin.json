@@ -1,0 +1,8 @@
+{
+  "name": "prompt-improver",
+  "version": "0.2.0",
+  "description": "An Improve toggle above the prompt box: your next send is rewritten by Haiku and put back in the box for you to review and send.",
+  "author": { "name": "luinbytes" },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
