@@ -236,16 +236,18 @@ export const register: Register = on => {
     const strip = 'Svg' in els
       ? (() => {
           const { Svg } = els
-          // An invisible sizer holds the strip's height; every layer floats
+          // The Svgs are drawn CANVAS pixels wide (left alone, the app sizes
+          // them as a 300px image) and the Box, which grows to fill the band
+          // up to the button, clips them. An invisible sizer holds the height; every layer floats
           // over it with the same props from mount to removal, so its frame
           // never reloads in view. The newest layer is last, on top, and
           // sweeps in over the one below (see goTo).
           return (
-            <Box key="strip" position="relative" flexGrow={1} flexShrink={1} minWidth={0}>
-              <Svg source={SIZER} alt="" height={H} />
+            <Box key="strip" position="relative" flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
+              <Svg source={SIZER} alt="" width={CANVAS} height={H} />
               {stack.map(l => (
-                <Box key={`layer-${l.n}`} position="absolute" top={0} left={0} right={0} bottom={0}>
-                  <Svg source={SVG[l.mode]} alt="Dithered gradient" height={H} isInteractive />
+                <Box key={`layer-${l.n}`} position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden">
+                  <Svg source={SVG[l.mode]} alt="Dithered gradient" width={CANVAS} height={H} isInteractive />
                 </Box>
               ))}
             </Box>
